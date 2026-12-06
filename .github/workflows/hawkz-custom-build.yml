@@ -1,0 +1,177 @@
+name: HawkZ Custom Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: "Build Windows installer"
+        required: true
+        type: boolean
+        default: true
+      build_android:
+        description: "Build Android APK"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hawkz-custom-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build Windows Setup
+    if: ${{ inputs.build_windows }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Rust for Windows packaging
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Compute build metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_num="${{ github.run_number }}"
+          minor=$(( run_num / 65536 ))
+          patch=$(( run_num % 65536 ))
+          {
+            echo "build_number=${run_num}"
+            echo "version_name=1.0.0-hawkz.${run_num}"
+            echo "desktop_version=1.${minor}.${patch}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Build Windows MSI package
+        shell: bash
+        env:
+          HAWKZ_BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          DEFAULT_SERVER_URL: ${{ secrets.DEFAULT_SERVER_URL }}
+          OTA_MANIFEST_URL: ${{ secrets.OTA_MANIFEST_URL }}
+        run: |
+          set +e
+          ./gradlew --no-daemon \
+            -PncDesktopPackageVersion="${{ steps.meta.outputs.desktop_version }}" \
+            -PncVersionName="${{ steps.meta.outputs.version_name }}" \
+            -PncVersionCode="${{ steps.meta.outputs.build_number }}" \
+            -PhawkzBuildNumber="${{ steps.meta.outputs.build_number }}" \
+            -PncDesktopReleaseBuild=true \
+            -PncDirectDesktopPackageUpdates=false \
+            :ui:packageMsi
+          status=$?
+          if [[ "${status}" -ne 0 ]]; then
+            find ui/build/compose/logs -type f -print -exec cat {} \; 2>/dev/null || true
+          fi
+          exit "${status}"
+
+      - name: Verify Windows MSI package
+        shell: pwsh
+        run: |
+          tools/verify-windows-package.ps1 `
+            -PackageDirectory "ui/build/compose/binaries/main/msi" `
+            -ExpectedVersion "${{ steps.meta.outputs.desktop_version }}"
+
+      - name: Stage Windows artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          msi_path="$(find ui/build/compose/binaries/main/msi -maxdepth 1 -type f -name '*.msi' -print -quit)"
+          test -n "${msi_path}"
+          cp "${msi_path}" dist/NativeCloud-hawkz-Setup.msi
+
+      - name: Upload Windows setup artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: native-hawkz-windows-setup
+          path: dist/NativeCloud-hawkz-Setup.msi
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Build Android APK
+    if: ${{ inputs.build_android }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Build Android APK (release if keystore configured, else debug)
+        env:
+          HAWKZ_VERSION_CODE: ${{ github.run_number }}
+          DEFAULT_SERVER_URL: ${{ secrets.DEFAULT_SERVER_URL }}
+          OTA_MANIFEST_URL: ${{ secrets.OTA_MANIFEST_URL }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          NC_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NC_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NC_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          version_name="1.0.0-hawkz.${HAWKZ_VERSION_CODE}"
+          if [[ -n "${KEYSTORE_B64}" && -n "${NC_ANDROID_KEYSTORE_PASSWORD}" && -n "${NC_ANDROID_KEY_ALIAS}" && -n "${NC_ANDROID_KEY_PASSWORD}" ]]; then
+            keystore_path="${RUNNER_TEMP}/hawkz-android-release.keystore"
+            printf '%s' "${KEYSTORE_B64}" | base64 --decode >"${keystore_path}"
+            export NC_ANDROID_KEYSTORE_PATH="${keystore_path}"
+            ./gradlew --no-daemon \
+              -PncVersionName="${version_name}" \
+              -PncVersionCode="${HAWKZ_VERSION_CODE}" \
+              :androidApp:assembleRelease
+            apk_path="androidApp/build/outputs/apk/release/androidApp-release.apk"
+          else
+            echo "::notice::Release keystore secrets not set; falling back to debug-signed APK."
+            ./gradlew --no-daemon \
+              -PncVersionName="${version_name}" \
+              -PncVersionCode="${HAWKZ_VERSION_CODE}" \
+              :androidApp:assembleDebug
+            apk_path="androidApp/build/outputs/apk/debug/androidApp-debug.apk"
+          fi
+          test -f "${apk_path}"
+          cp "${apk_path}" dist/native-hawkz-android.apk
+
+      - name: Remove temporary Android keystore
+        if: always()
+        run: |
+          keystore="${RUNNER_TEMP}/hawkz-android-release.keystore"
+          if [[ -f "${keystore}" ]]; then
+            shred --remove "${keystore}"
+          fi
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: native-hawkz-android
+          path: dist/native-hawkz-android.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -696,6 +696,7 @@ class DesktopNextcloudServices(
         preferences = preferences.node("app-updates-v1"),
         onInstallerConfirmationOpened = { target -> onDesktopUpdateInstallerOpened(target.platform) },
     )
+    private val hawkzOta = createDesktopHawkzOtaController { onDesktopUpdateInstallerOpened("windows") }
     private val httpClient = OkHttpClient.Builder().useDesktopSystemTrust().trackJvmNetworkFailures().build()
     private val supportIntake = JvmSupportIntake(
         diagnostics = supportDiagnostics,
@@ -3206,9 +3207,8 @@ class DesktopNextcloudServices(
         }
 
     override fun cancelAppUpdate(): Boolean = appUpdater.cancelUpdate()
-
-    override suspend fun loadSupportDiagnosticsSummary(): SupportDiagnosticsSummary =
-        supportDiagnostics.loadSummary()
+    override fun hawkzOtaController(): HawkzOtaController? = hawkzOta
+    override suspend fun loadSupportDiagnosticsSummary(): SupportDiagnosticsSummary = supportDiagnostics.loadSummary()
 
     override fun supportDiagnosticsRevisions() = supportDiagnostics.revisions()
 

@@ -468,15 +468,11 @@ interface NextcloudPlatformServices : FileSyncPlatformServices, NextcloudAccount
 
     fun observeAppUpdateCheckResult(): Flow<AppUpdateCheckResult?> = flowOf(null)
 
-    suspend fun checkForAppUpdate(
-        channel: AndroidUpdateChannel = loadAppUpdateChannel(),
-        automatic: Boolean = false,
-    ): AppUpdateCheckResult =
+    suspend fun checkForAppUpdate(channel: AndroidUpdateChannel = loadAppUpdateChannel(), automatic: Boolean = false): AppUpdateCheckResult =
         AppUpdateCheckResult.Unavailable(appUpdateSupport())
 
     /** Observable direct-package download, verification, cancellation, and retry state. */
-    fun observeAppUpdateInstallState(): Flow<AppUpdateInstallState> =
-        flowOf(AppUpdateInstallState.Idle)
+    fun observeAppUpdateInstallState(): Flow<AppUpdateInstallState> = flowOf(AppUpdateInstallState.Idle)
 
     /**
      * Downloads and verifies one direct-APK release before opening the platform confirmation flow.
@@ -488,6 +484,9 @@ interface NextcloudPlatformServices : FileSyncPlatformServices, NextcloudAccount
 
     /** Cancels the active direct-package download; the result states whether a partial can resume. */
     fun cancelAppUpdate(): Boolean = false
+
+    /** Optional self-hosted HawkZ OTA updater controller. */
+    fun hawkzOtaController(): HawkzOtaController? = null
 
     /** True only when this platform has durable app-private offline file storage and execution. */
     val supportsFileOfflineStorage: Boolean get() = false

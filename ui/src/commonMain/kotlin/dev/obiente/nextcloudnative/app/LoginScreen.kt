@@ -41,12 +41,15 @@ import dev.obiente.nextcloudnative.app.design.NextcloudTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+internal const val DEFAULT_HAWKZ_SERVER_URL = HawkzBuildConfig.DEFAULT_SERVER_URL
+
 @Composable
 internal fun LoginScreen(
     services: NextcloudPlatformServices,
+    initialServerUrl: String = DEFAULT_HAWKZ_SERVER_URL,
     onLoggedIn: suspend (NextcloudSession) -> Unit,
 ) {
-    var serverUrl by remember { mutableStateOf("") }
+    var serverUrl by remember { mutableStateOf(initialServerUrl.ifBlank { DEFAULT_HAWKZ_SERVER_URL }) }
     val attempt = remember(services) { LoginAttemptState() }
     val connecting = attempt.phase != null
     val status = attempt.phase?.message
@@ -212,7 +215,7 @@ internal fun LoginScreen(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Server address") },
-                placeholder = { Text("https://cloud.example.com") },
+                placeholder = { Text(DEFAULT_HAWKZ_SERVER_URL.ifBlank { "https://cloud.example.com" }) },
                 singleLine = true,
                 enabled = !connecting,
             )

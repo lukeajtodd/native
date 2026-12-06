@@ -1,7 +1,8 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 val ncVersionName = providers.gradleProperty("ncVersionName").get()
-val ncVersionCode = providers.gradleProperty("ncVersionCode").get().toInt()
+val ncVersionCode = providers.environmentVariable("HAWKZ_VERSION_CODE").orNull?.toIntOrNull()
+    ?: providers.gradleProperty("ncVersionCode").get().toInt()
 val releaseSigningEnvironment = listOf(
     "NC_ANDROID_KEYSTORE_PATH",
     "NC_ANDROID_KEYSTORE_PASSWORD",

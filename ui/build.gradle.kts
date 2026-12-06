@@ -28,6 +28,23 @@ val ncAppStreamReleaseDate = providers.gradleProperty("ncAppStreamReleaseDate")
     .get()
 val ncDesktopReleaseBuild = providers.gradleProperty("ncDesktopReleaseBuild").orElse("false").get()
 val ncDirectDesktopPackageUpdates = providers.gradleProperty("ncDirectDesktopPackageUpdates").orElse("false").get()
+val hawkzBuildNumber = providers.gradleProperty("hawkzBuildNumber")
+    .orElse(providers.environmentVariable("HAWKZ_BUILD_NUMBER"))
+    .orElse("0")
+    .get()
+val hawkzDefaultServerUrl = providers.gradleProperty("hawkzDefaultServerUrl")
+    .orElse(providers.gradleProperty("DEFAULT_SERVER_URL"))
+    .orElse(providers.environmentVariable("DEFAULT_SERVER_URL"))
+    .orElse("")
+    .map(String::trim)
+    .get()
+val hawkzOtaManifestUrl = providers.gradleProperty("hawkzOtaManifestUrl")
+    .orElse(providers.gradleProperty("OTA_MANIFEST_URL"))
+    .orElse(providers.environmentVariable("OTA_MANIFEST_URL"))
+    .orElse("")
+    .map(String::trim)
+    .get()
+val generatedHawkzBuildConfigDir = layout.buildDirectory.dir("generated/hawkz-build-config/commonMain/kotlin")
 val linuxAppStreamMetadata = rootProject.layout.projectDirectory
     .file("release/linux/dev.obiente.nextcloudnative.metainfo.xml")
 val generatedLinuxAppStreamMetadata = layout.buildDirectory
@@ -140,6 +157,43 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
     alias(libs.plugins.jetbrainsCompose)
     alias(libs.plugins.composeCompiler)
+}
+
+val generateHawkzBuildConfig by tasks.registering {
+    group = "build"
+    description = "Generates build-time server and OTA configuration constants."
+    inputs.property("defaultServerUrl", hawkzDefaultServerUrl)
+    inputs.property("otaManifestUrl", hawkzOtaManifestUrl)
+    outputs.dir(generatedHawkzBuildConfigDir)
+    doLast {
+        fun escapeKotlinString(value: String): String = buildString {
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    '$' -> append("\\$")
+                    else -> append(ch)
+                }
+            }
+        }
+        val outputFile = generatedHawkzBuildConfigDir.get()
+            .file("dev/obiente/nextcloudnative/app/HawkzBuildConfig.kt")
+            .asFile
+        outputFile.parentFile.mkdirs()
+        outputFile.writeText(
+            """
+            package dev.obiente.nextcloudnative.app
+
+            internal object HawkzBuildConfig {
+                const val DEFAULT_SERVER_URL: String = "${escapeKotlinString(hawkzDefaultServerUrl)}"
+                const val OTA_MANIFEST_URL: String = "${escapeKotlinString(hawkzOtaManifestUrl)}"
+            }
+            """.trimIndent() + "\n",
+        )
+    }
 }
 
 val verifyNoBraceRegexInCommonMain by tasks.registering {
@@ -422,7 +476,9 @@ kotlin {
     jvmToolchain(21)
 
     sourceSets {
-        commonMain.dependencies {
+        commonMain {
+            kotlin.srcDir(generateHawkzBuildConfig)
+            dependencies {
             implementation("org.jetbrains.compose.runtime:runtime:1.11.1")
             implementation("org.jetbrains.compose.foundation:foundation:1.11.1")
             implementation("org.jetbrains.compose.material3:material3:1.11.0-alpha07")
@@ -438,6 +494,7 @@ kotlin {
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.androidx.sqlite.bundled)
+            }
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
@@ -507,6 +564,7 @@ compose.desktop {
             "-Ddev.obiente.nextcloudnative.packageVersion=$ncDesktopPackageVersion",
             "-Ddev.obiente.nextcloudnative.releaseBuild=$ncDesktopReleaseBuild",
             "-Ddev.obiente.nextcloudnative.directPackageUpdates=$ncDirectDesktopPackageUpdates",
+            "-DHAWKZ_BUILD_NUMBER=$hawkzBuildNumber",
         )
 
         nativeDistributions {

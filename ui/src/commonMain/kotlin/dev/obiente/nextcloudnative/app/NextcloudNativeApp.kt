@@ -499,7 +499,7 @@ fun NextcloudNativeApp(
     }
 
     NextcloudNativeTheme(darkTheme = darkTheme) {
-        NextcloudAppBackground {
+        NextcloudAppBackground { HawkzOtaAppHost(services) {
             var sessionLoadAttempt by remember { mutableStateOf(0) }
             val sessionComposition = rememberNextcloudSessionCompositionState(services, sessionLoadAttempt)
             val sessionLoad = sessionComposition.loadState
@@ -576,13 +576,11 @@ fun NextcloudNativeApp(
                         )
                     },
                     confirmButton = {
-                        TextButton(onClick = { onLinkQueueOverflowHandled(linkQueueOverflowEvent) }) {
-                            Text("OK")
-                        }
+                        TextButton(onClick = { onLinkQueueOverflowHandled(linkQueueOverflowEvent) }) { Text("OK") }
                     },
                 )
             }
-        }
+        } }
     }
 }
 

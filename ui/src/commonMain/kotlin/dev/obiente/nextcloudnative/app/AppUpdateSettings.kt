@@ -92,6 +92,7 @@ internal fun AppUpdateSettingsCard(
     platformCapabilityRefreshRequest: Long,
 ) {
     val scope = rememberCoroutineScope()
+    HawkzOtaUpdateSettingsCard(services)
     val support = remember(services) { services.appUpdateSupport() }
     var updateChannel by remember(services) {
         mutableStateOf(services.loadAppUpdateChannel())
@@ -622,5 +623,120 @@ private fun UpdatePreferenceRow(
             enabled = enabled,
             onCheckedChange = null,
         )
+    }
+}
+
+@Composable
+internal fun HawkzOtaUpdateSettingsCard(services: NextcloudPlatformServices) {
+    val controller = remember(services) { services.hawkzOtaController() } ?: return
+    val scope = rememberCoroutineScope()
+    val status by remember(controller) { controller.observeStatus() }.collectAsState(HawkzOtaStatus.Idle)
+    val busy = status is HawkzOtaStatus.Checking ||
+        status is HawkzOtaStatus.Downloading ||
+        status is HawkzOtaStatus.Verifying ||
+        status is HawkzOtaStatus.Installing
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(top = NextcloudSpacing.Small),
+        color = NextcloudTheme.colors.appTile,
+        shape = RoundedCornerShape(NextcloudRadii.Card),
+    ) {
+        Column(
+            modifier = Modifier.padding(NextcloudSpacing.Large),
+            verticalArrangement = Arrangement.spacedBy(NextcloudSpacing.Small),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(NextcloudSpacing.Large),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(color = NextcloudTheme.colors.appIconContainer, shape = CircleShape) {
+                    Icon(
+                        NextcloudIcons.Cloud,
+                        contentDescription = null,
+                        modifier = Modifier.padding(12.dp).size(26.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("HawkZ self-hosted updates", style = MaterialTheme.typography.titleMedium)
+                    val buildText = if (controller.currentBuild > 0L) {
+                        "${controller.platformLabel} build ${controller.currentBuild}"
+                    } else {
+                        "${controller.platformLabel} development build"
+                    }
+                    Text(
+                        buildText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    enabled = !busy,
+                    onClick = { scope.launch { controller.checkForUpdate(automatic = false) } },
+                ) {
+                    if (status is HawkzOtaStatus.Checking) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Check for Updates")
+                    }
+                }
+            }
+            when (val current = status) {
+                HawkzOtaStatus.Idle, HawkzOtaStatus.Checking -> Unit
+                is HawkzOtaStatus.UpToDate -> Text(
+                    "Up to date (build ${current.currentBuild}).",
+                    color = NextcloudTheme.colors.success,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                is HawkzOtaStatus.Available -> {
+                    Text(
+                        "Update available (v${current.update.version}, build ${current.update.buildOrVersionCode}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(onClick = { scope.launch { controller.installUpdate(current.update) } }) {
+                        Text("Install")
+                    }
+                }
+                is HawkzOtaStatus.Downloading -> {
+                    val total = current.totalBytes
+                    Text(
+                        if (total != null && total > 0L) {
+                            val pct = ((current.downloadedBytes * 100L) / total).coerceIn(0L, 100L)
+                            "Downloading v${current.update.version} ($pct%)..."
+                        } else {
+                            "Downloading v${current.update.version}..."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (total != null && total > 0L) {
+                        LinearProgressIndicator(
+                            progress = { (current.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                is HawkzOtaStatus.Verifying -> {
+                    Text("Verifying SHA-256 checksum...", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is HawkzOtaStatus.Installing -> {
+                    Text("Launching installer...", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is HawkzOtaStatus.Error -> {
+                    Text(
+                        current.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    current.update?.let { retryUpdate ->
+                        Button(onClick = { scope.launch { controller.installUpdate(retryUpdate) } }) {
+                            Text("Install")
+                        }
+                    }
+                }
+            }
+        }
     }
 }

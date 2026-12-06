@@ -26,6 +26,7 @@ import dev.obiente.nextcloudnative.app.DurableUploadStatus
 import dev.obiente.nextcloudnative.app.DurableMutationRecoveryKind
 import dev.obiente.nextcloudnative.app.decodeDavHref
 import dev.obiente.nextcloudnative.app.durableMutationAccountScope
+import dev.obiente.nextcloudnative.app.HawkzOtaController
 import dev.obiente.nextcloudnative.app.LoginChallenge
 import dev.obiente.nextcloudnative.app.LoginPollResult
 import dev.obiente.nextcloudnative.app.LoginTransportSecurity
@@ -347,6 +348,7 @@ internal class AndroidNextcloudServices(
     private val loginPollFallbackTokens = ConcurrentHashMap.newKeySet<String>()
     private val loginPollPendingTokens = ConcurrentHashMap.newKeySet<String>()
     private val noRedirectHttpClient = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    private val hawkzOta = createAndroidHawkzOtaController(appContext) { activity }
     private val dynamicApiClients = JvmDynamicApiClients(noRedirectHttpClient)
     private val talkReadHttpClient = httpClient.forTalkReads()
     private val documentEditingTransport = AndroidDocumentEditingTransport { session, specification ->
@@ -630,14 +632,13 @@ internal class AndroidNextcloudServices(
         }
 
     override fun cancelAppUpdate(): Boolean = projectContent.cancelUpdate()
-
+    override fun hawkzOtaController(): HawkzOtaController? = hawkzOta
     override suspend fun loadSupportDiagnosticsSummary(): SupportDiagnosticsSummary = supportDiagnostics.loadSummary()
 
     override fun supportDiagnosticsRevisions() = supportDiagnostics.revisions()
 
-    override suspend fun exportSupportDiagnostics(
-        reproductionSteps: String,
-    ): SupportDiagnosticsExportResult = supportBundleExporter.export(
+    override suspend fun exportSupportDiagnostics(reproductionSteps: String): SupportDiagnosticsExportResult =
+        supportBundleExporter.export(
         reproductionSteps = reproductionSteps,
         featureState = supportDiagnosticFeatureState(),
     )

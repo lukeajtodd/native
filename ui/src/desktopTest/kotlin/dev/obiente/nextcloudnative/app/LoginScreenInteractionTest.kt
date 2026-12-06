@@ -13,12 +13,33 @@ import kotlin.test.assertTrue
 
 class LoginScreenInteractionTest {
     @Test
+    fun loginScreenPrefillsDefaultHawkzServerUrlAndRemainsEditable() {
+        val fixture = LoginFixture(LoginPollResult.Pending)
+        val prefilledUrl = DEFAULT_HAWKZ_SERVER_URL.ifBlank { "https://cloud.example.com" }
+        nativeSceneTest(840, 600, content = {
+            LoginScreen(fixture.services, initialServerUrl = prefilledUrl) {
+                error("Synthetic pending request must not authenticate")
+            }
+        }) {
+            val defaultField = assertNotNull(nodes().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.EditableText)?.text == prefilledUrl
+            })
+            assertFalse(defaultField.config.contains(SemanticsProperties.Disabled))
+            replaceText(prefilledUrl, "https://other.example.test")
+            val editedField = assertNotNull(nodes().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.EditableText)?.text == "https://other.example.test"
+            })
+            assertFalse(editedField.config.contains(SemanticsProperties.Disabled))
+        }
+    }
+
+    @Test
     fun landscapeLoginCanScrollToCancelAndEditTheAddressAgain() {
         val fixture = LoginFixture(LoginPollResult.RetryablePreExchangeFailure("NETWORK_DNS_UNRESOLVED"))
         nativeSceneTest(840, 320, fontScale = 1.5f, content = {
             LoginScreen(fixture.services) { error("Synthetic retry must not authenticate") }
         }) {
-            replaceText("", "https://cloud.example.test")
+            replaceText(DEFAULT_HAWKZ_SERVER_URL, "https://cloud.example.test")
             val scroll = assertNotNull(nodes().firstOrNull {
                 it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null
             })
@@ -46,7 +67,7 @@ class LoginScreenInteractionTest {
         nativeSceneTest(390, 1000, content = {
             LoginScreen(activeServices.value) { error("Synthetic retry must not authenticate") }
         }) {
-            replaceText("", "https://cloud.example.test")
+            replaceText(DEFAULT_HAWKZ_SERVER_URL, "https://cloud.example.test")
             click("Connect")
             assertTrue(has("Retrying connection..."))
             activeServices.value = second.services
@@ -64,7 +85,7 @@ class LoginScreenInteractionTest {
         nativeSceneTest(390, 1000, content = {
             LoginScreen(fixture.services) { error("Synthetic retry must not authenticate") }
         }) {
-            replaceText("", "https://cloud.example.test")
+            replaceText(DEFAULT_HAWKZ_SERVER_URL, "https://cloud.example.test")
             click("Connect")
             assertTrue(has("Retrying connection..."))
             assertFalse(has("Waiting for approval"))
@@ -95,7 +116,7 @@ class LoginScreenInteractionTest {
         nativeSceneTest(390, 1000, content = {
             LoginScreen(fixture.services) { error("Synthetic pending request must not authenticate") }
         }) {
-            replaceText("", "https://cloud.example.test")
+            replaceText(DEFAULT_HAWKZ_SERVER_URL, "https://cloud.example.test")
             click("Connect")
             assertTrue(has("Waiting for approval"))
             assertTrue(has("Finish signing in in your browser, then return here."))

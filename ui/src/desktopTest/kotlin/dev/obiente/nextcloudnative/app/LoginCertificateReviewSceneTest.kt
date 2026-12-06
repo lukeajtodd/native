@@ -15,7 +15,7 @@ class LoginCertificateReviewSceneTest {
     fun certificateReviewAppearsForTheAddressThatWasTried() {
         val fixture = CertificateFixture()
         nativeSceneTest(800, 900, content = { LoginScreen(fixture.services) {} }) {
-            replaceText("", OLD_ADDRESS)
+            replaceText(DEFAULT_HAWKZ_SERVER_URL, OLD_ADDRESS)
             click("Connect")
             settleUntil { fixture.inspection != null }
             assertNotNull(fixture.inspection).resume(review())
@@ -28,7 +28,7 @@ class LoginCertificateReviewSceneTest {
     fun certificateReviewIsDroppedWhenTheAddressChangesDuringInspection() {
         val fixture = CertificateFixture()
         nativeSceneTest(800, 900, content = { LoginScreen(fixture.services) {} }) {
-            replaceText("", OLD_ADDRESS)
+            replaceText(DEFAULT_HAWKZ_SERVER_URL, OLD_ADDRESS)
             click("Connect")
             settleUntil { fixture.inspection != null }
             replaceText(OLD_ADDRESS, NEW_ADDRESS)
