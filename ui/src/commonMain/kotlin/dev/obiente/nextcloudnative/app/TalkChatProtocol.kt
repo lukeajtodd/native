@@ -29,7 +29,13 @@ class TalkTransportRequest internal constructor(
     val serverWaitSeconds: Int = 0,
 ) {
     init {
-        require(relativePath.startsWith(TALK_API_PREFIX) || relativePath.startsWith("$TALK_ROOM_PREFIX/") || relativePath == TALK_CAPABILITIES_PATH)
+        require(
+            relativePath.startsWith(TALK_API_PREFIX) ||
+                relativePath == TALK_ROOM_PREFIX ||
+                relativePath.startsWith("$TALK_ROOM_PREFIX/") ||
+                relativePath == TALK_CAPABILITIES_PATH ||
+                relativePath == TALK_AUTOCOMPLETE_PATH,
+        )
         require(formFields.isEmpty() || method != TalkTransportMethod.GET)
         require(maximumResponseBytes in 1..TALK_MAX_RESPONSE_BYTES)
         require(serverWaitSeconds in 0..TALK_MAX_POLL_WAIT_SECONDS)
@@ -289,6 +295,79 @@ internal object TalkChatRequests {
         listOf("reaction" to emoji.requireReaction()), emptyList(), TALK_SMALL_RESPONSE_BYTES,
     )
 
+    fun autocompleteUsersRequest(query: String): TalkTransportRequest {
+        val search = query.trim()
+        require(search.length <= MAX_TALK_AUTOCOMPLETE_QUERY_LENGTH && search.none(Char::isISOControl)) {
+            "The Talk user search query is invalid."
+        }
+        return TalkTransportRequest(
+            method = TalkTransportMethod.GET,
+            relativePath = TALK_AUTOCOMPLETE_PATH,
+            queryParameters = listOf(
+                "search" to search,
+                "itemType" to "call",
+                "itemId" to "new",
+                "shareTypes[]" to "0",
+            ),
+            formFields = emptyList(),
+            maximumResponseBytes = TALK_SMALL_RESPONSE_BYTES,
+        )
+    }
+
+    fun createConversationRequest(
+        roomType: Int,
+        invite: String? = null,
+        roomName: String? = null,
+    ): TalkTransportRequest {
+        require(roomType == TALK_ROOM_TYPE_ONE_TO_ONE || roomType == TALK_ROOM_TYPE_GROUP) {
+            "Unsupported Talk conversation type: $roomType"
+        }
+        val cleanInvite = invite?.trim()?.takeIf(String::isNotEmpty)
+        val cleanName = roomName?.trim()?.takeIf(String::isNotEmpty)
+        when (roomType) {
+            TALK_ROOM_TYPE_ONE_TO_ONE -> require(cleanInvite != null) { "A user ID is required for a direct message." }
+            TALK_ROOM_TYPE_GROUP -> require(cleanName != null) { "A conversation name is required for a group." }
+        }
+        cleanInvite?.let {
+            require(it.length <= MAX_TALK_USER_ID_LENGTH && it.none(Char::isISOControl)) {
+                "The Talk user ID is invalid."
+            }
+        }
+        cleanName?.let {
+            require(it.length <= MAX_TALK_ROOM_NAME_LENGTH && it.none(Char::isISOControl)) {
+                "The Talk conversation name is invalid."
+            }
+        }
+        return TalkTransportRequest(
+            method = TalkTransportMethod.POST,
+            relativePath = TALK_ROOM_PREFIX,
+            queryParameters = emptyList(),
+            formFields = buildList {
+                add("roomType" to roomType.toString())
+                cleanInvite?.let { add("invite" to it) }
+                cleanName?.let { add("roomName" to it) }
+            },
+            maximumResponseBytes = TALK_SMALL_RESPONSE_BYTES,
+        )
+    }
+
+    fun addParticipantRequest(token: String, userId: String): TalkTransportRequest {
+        val cleanUserId = userId.trim()
+        require(cleanUserId.isNotEmpty() && cleanUserId.length <= MAX_TALK_USER_ID_LENGTH && cleanUserId.none(Char::isISOControl)) {
+            "The Talk user ID is invalid."
+        }
+        return TalkTransportRequest(
+            method = TalkTransportMethod.POST,
+            relativePath = "$TALK_ROOM_PREFIX/${token.pathSegment()}/participants",
+            queryParameters = emptyList(),
+            formFields = listOf(
+                "newParticipant" to cleanUserId,
+                "source" to "users",
+            ),
+            maximumResponseBytes = TALK_SMALL_RESPONSE_BYTES,
+        )
+    }
+
     private fun chatRead(token: String, lookIntoFuture: Boolean, lastKnown: Long, limit: Int, waitSeconds: Int) =
         TalkTransportRequest(
             method = TalkTransportMethod.GET,
@@ -357,6 +436,27 @@ internal fun parseTalkCapabilities(response: TalkTransportResponse): TalkCapabil
     return TalkCapabilities(features, maxLength)
 }
 
+internal data class TalkAutocompleteUser(
+    val id: String,
+    val label: String,
+    val subline: String? = null,
+)
+
+internal data class TalkCreatedConversation(
+    val room: TalkRoom,
+    val type: TalkConversationType,
+)
+
+private fun talkConversationTypeFromWire(wire: Int?): TalkConversationType = when (wire) {
+    1 -> TalkConversationType.OneToOne
+    2 -> TalkConversationType.Group
+    3 -> TalkConversationType.Public
+    4 -> TalkConversationType.Changelog
+    5 -> TalkConversationType.FormerOneToOne
+    6 -> TalkConversationType.NoteToSelf
+    else -> TalkConversationType.Unknown
+}
+
 internal fun parseTalkConversationAccess(response: TalkTransportResponse): TalkConversationAccess? {
     val room = response.ocsData() as? JsonObject ?: return null
     val token = room.string("token")?.takeIf(String::isNotBlank) ?: return null
@@ -364,20 +464,62 @@ internal fun parseTalkConversationAccess(response: TalkTransportResponse): TalkC
     val moderator = participantType == 1 || participantType == 2 || participantType == 6
     return TalkConversationAccess(
         token = token,
-        type = when (room.int("type")) {
-            1 -> TalkConversationType.OneToOne
-            2 -> TalkConversationType.Group
-            3 -> TalkConversationType.Public
-            4 -> TalkConversationType.Changelog
-            5 -> TalkConversationType.FormerOneToOne
-            6 -> TalkConversationType.NoteToSelf
-            else -> TalkConversationType.Unknown
-        },
+        type = talkConversationTypeFromWire(room.int("type")),
         // An unknown read-only state is treated as read-only so writes stay disabled.
         readOnly = room.int("readOnly") != 0,
         lobbyBlocksParticipant = room.int("lobbyState") == 1 && !moderator,
         permissions = room.int("permissions"),
     )
+}
+
+internal fun parseTalkAutocompleteUsers(response: TalkTransportResponse): List<TalkAutocompleteUser>? {
+    if (response.status !in 200..299) return null
+    val data = response.ocsData() as? JsonArray ?: return null
+    return data.mapNotNull { element ->
+        val entry = element as? JsonObject ?: return@mapNotNull null
+        val source = entry.string("source")?.trim()?.takeIf(String::isNotEmpty)
+        if (source != null && source != "users") return@mapNotNull null
+        val id = entry.string("id")?.trim()
+            ?.takeIf { it.isNotEmpty() && it.length <= MAX_TALK_USER_ID_LENGTH && it.none(Char::isISOControl) }
+            ?: return@mapNotNull null
+        val label = entry.string("label")?.trim()?.takeIf(String::isNotEmpty) ?: id
+        val subline = entry.string("subline")?.trim()?.takeIf(String::isNotEmpty)
+            ?: entry.string("shareWithDisplayNameUnique")?.trim()?.takeIf { it.isNotEmpty() && it != id && it != label }
+        TalkAutocompleteUser(id = id, label = label, subline = subline)
+    }.distinctBy(TalkAutocompleteUser::id)
+}
+
+internal fun parseTalkCreatedConversation(response: TalkTransportResponse): TalkCreatedConversation? {
+    if (response.status !in 200..299) return null
+    val room = response.ocsData() as? JsonObject ?: return null
+    val token = room.string("token")?.trim()?.takeIf(String::isNotBlank) ?: return null
+    val displayName = room.string("displayName")?.trim()?.takeIf(String::isNotBlank)
+        ?: room.string("name")?.trim()?.takeIf(String::isNotBlank)
+        ?: "Conversation"
+    val lastMessage = (room["lastMessage"] as? JsonObject)
+        ?.let { parseTalkMessageJson(it.toString()) }
+        ?.content
+        ?.summary
+        ?.takeIf(String::isNotBlank)
+    val unreadMessages = room.int("unreadMessages") ?: 0
+    return TalkCreatedConversation(
+        room = TalkRoom(
+            token = token,
+            displayName = displayName,
+            lastMessage = lastMessage,
+            unreadMessages = unreadMessages,
+        ),
+        type = talkConversationTypeFromWire(room.int("type")),
+    )
+}
+
+internal fun parseTalkOcsErrorMessage(response: TalkTransportResponse): String? {
+    val meta = runCatching {
+        (talkProtocolJson.parseToJsonElement(response.body.decodeToString()) as? JsonObject)
+            ?.objectValue("ocs")
+            ?.objectValue("meta")
+    }.getOrNull() ?: return null
+    return meta.string("message")?.trim()?.takeIf(String::isNotEmpty)
 }
 
 internal fun parseTalkChatRead(response: TalkTransportResponse): TalkChatRead {
@@ -425,6 +567,12 @@ private fun JsonObject.int(key: String): Int? = (get(key) as? JsonPrimitive)?.le
 internal const val TALK_API_PREFIX = "/ocs/v2.php/apps/spreed/api/v1"
 private const val TALK_ROOM_PREFIX = "/ocs/v2.php/apps/spreed/api/v4/room"
 private const val TALK_CAPABILITIES_PATH = "/ocs/v2.php/cloud/capabilities"
+private const val TALK_AUTOCOMPLETE_PATH = "/ocs/v2.php/core/autocomplete/get"
+internal const val TALK_ROOM_TYPE_ONE_TO_ONE = 1
+internal const val TALK_ROOM_TYPE_GROUP = 2
+internal const val MAX_TALK_AUTOCOMPLETE_QUERY_LENGTH = 128
+internal const val MAX_TALK_USER_ID_LENGTH = 255
+internal const val MAX_TALK_ROOM_NAME_LENGTH = 255
 internal const val TALK_POLL_WAIT_SECONDS = 30
 private const val TALK_MAX_POLL_WAIT_SECONDS = 60
 internal const val DEFAULT_TALK_MAX_MESSAGE_LENGTH = 32_000

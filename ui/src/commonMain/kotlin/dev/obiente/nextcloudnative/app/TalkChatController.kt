@@ -661,6 +661,180 @@ internal class TalkChatController(
 internal fun talkPollBackoffMillis(failures: Int): Long =
     (TALK_POLL_FIRST_BACKOFF_MILLIS shl (failures - 1).coerceIn(0, 5)).coerceAtMost(TALK_POLL_MAX_BACKOFF_MILLIS)
 
+internal enum class TalkNewConversationMode { DirectMessage, Group }
+
+internal data class TalkNewConversationUiState(
+    val mode: TalkNewConversationMode = TalkNewConversationMode.DirectMessage,
+    val userQuery: String = "",
+    val roomName: String = "",
+    val searchResults: List<TalkAutocompleteUser> = emptyList(),
+    val searching: Boolean = false,
+    val searchError: String? = null,
+    val selectedMembers: List<TalkAutocompleteUser> = emptyList(),
+    val creating: Boolean = false,
+    val createError: String? = null,
+)
+
+/**
+ * Coordinates user autocomplete, room creation, and initial group participant invites for the
+ * new-conversation dialog.
+ */
+internal class TalkNewConversationController(
+    private val scope: CoroutineScope,
+    private val execute: suspend (TalkTransportRequest) -> TalkTransportResponse,
+    private val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val searchDebounceMillis: Long = 200L,
+    private val onCreated: (TalkRoom) -> Unit,
+) {
+    var state by mutableStateOf(TalkNewConversationUiState())
+        private set
+
+    private var searchJob: Job? = null
+    private var createJob: Job? = null
+
+    fun start() {
+        scheduleSearch(immediate = true)
+    }
+
+    fun setMode(mode: TalkNewConversationMode) {
+        if (state.creating || state.mode == mode) return
+        state = state.copy(mode = mode, createError = null)
+    }
+
+    fun setUserQuery(query: String) {
+        if (state.creating) return
+        state = state.copy(userQuery = query, createError = null)
+        scheduleSearch(immediate = query.isBlank())
+    }
+
+    fun setRoomName(name: String) {
+        if (state.creating) return
+        state = state.copy(roomName = name, createError = null)
+    }
+
+    fun addMember(user: TalkAutocompleteUser) {
+        if (state.creating) return
+        if (state.selectedMembers.any { it.id == user.id }) return
+        state = state.copy(
+            selectedMembers = state.selectedMembers + user,
+            userQuery = "",
+            createError = null,
+        )
+        scheduleSearch(immediate = true)
+    }
+
+    fun removeMember(userId: String) {
+        if (state.creating) return
+        state = state.copy(
+            selectedMembers = state.selectedMembers.filterNot { it.id == userId },
+            createError = null,
+        )
+    }
+
+    fun startDirectMessage(userId: String) {
+        if (state.creating) return
+        val cleanId = userId.trim()
+        if (cleanId.isEmpty() || cleanId.length > MAX_TALK_USER_ID_LENGTH || cleanId.any(Char::isISOControl)) {
+            state = state.copy(createError = "Enter a valid username.")
+            return
+        }
+        createConversation(
+            request = TalkChatRequests.createConversationRequest(
+                roomType = TALK_ROOM_TYPE_ONE_TO_ONE,
+                invite = cleanId,
+            ),
+            memberIds = emptyList(),
+        )
+    }
+
+    fun createGroup() {
+        if (state.creating) return
+        val cleanName = state.roomName.trim()
+        if (cleanName.isEmpty()) {
+            state = state.copy(createError = "Enter a group conversation name.")
+            return
+        }
+        if (cleanName.length > MAX_TALK_ROOM_NAME_LENGTH || cleanName.any(Char::isISOControl)) {
+            state = state.copy(createError = "The conversation name contains unsupported characters.")
+            return
+        }
+        createConversation(
+            request = TalkChatRequests.createConversationRequest(
+                roomType = TALK_ROOM_TYPE_GROUP,
+                roomName = cleanName,
+            ),
+            memberIds = state.selectedMembers.map(TalkAutocompleteUser::id),
+        )
+    }
+
+    private fun scheduleSearch(immediate: Boolean) {
+        searchJob?.cancel()
+        val query = state.userQuery.trim()
+        if (query.length > MAX_TALK_AUTOCOMPLETE_QUERY_LENGTH || query.any(Char::isISOControl)) {
+            state = state.copy(
+                searching = false,
+                searchResults = emptyList(),
+                searchError = "Search contains unsupported characters.",
+            )
+            return
+        }
+        state = state.copy(searching = true, searchError = null)
+        searchJob = scope.launch {
+            if (!immediate && searchDebounceMillis > 0L) delay(searchDebounceMillis)
+            val request = TalkChatRequests.autocompleteUsersRequest(query)
+            try {
+                val response = execute(request)
+                val users = withContext(parseDispatcher) { parseTalkAutocompleteUsers(response) }
+                if (users != null) {
+                    state = state.copy(searchResults = users, searching = false, searchError = null)
+                } else {
+                    val error = withContext(parseDispatcher) { parseTalkOcsErrorMessage(response) }
+                        ?: talkFailureForStatus(response.status)?.message
+                        ?: "Could not search users."
+                    state = state.copy(searching = false, searchError = error)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state = state.copy(searching = false, searchError = TalkFailure(TalkFailureKind.Offline).message)
+            }
+        }
+    }
+
+    private fun createConversation(request: TalkTransportRequest, memberIds: List<String>) {
+        createJob?.cancel()
+        state = state.copy(creating = true, createError = null)
+        createJob = scope.launch {
+            try {
+                val response = execute(request)
+                val created = withContext(parseDispatcher) { parseTalkCreatedConversation(response) }
+                if (created == null) {
+                    val error = withContext(parseDispatcher) { parseTalkOcsErrorMessage(response) }
+                        ?: talkFailureForStatus(response.status)?.message
+                        ?: "Could not create conversation."
+                    state = state.copy(creating = false, createError = error)
+                    return@launch
+                }
+                for (memberId in memberIds) {
+                    try {
+                        execute(TalkChatRequests.addParticipantRequest(created.room.token, memberId))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Room creation already succeeded; continue inviting remaining members.
+                    }
+                }
+                state = state.copy(creating = false)
+                onCreated(created.room)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state = state.copy(creating = false, createError = TalkFailure(TalkFailureKind.Offline).message)
+            }
+        }
+    }
+}
+
 internal const val TALK_POLL_RESTART_DELAY_MILLIS = 1_000L
 private const val TALK_DELETED_MESSAGE_SUMMARY = "Message deleted"
 private const val TALK_POLL_FIRST_BACKOFF_MILLIS = 2_000L

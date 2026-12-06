@@ -201,4 +201,105 @@ class TalkChatProtocolTest {
             TalkTransportRequest(TalkTransportMethod.GET, "$TALK_API_PREFIX/chat/x", emptyList(), listOf("a" to "b"), 1024)
         }
     }
+
+    @Test
+    fun `autocomplete users request encodes Spreed parameters and parses user candidates`() {
+        val request = TalkChatRequests.autocompleteUsersRequest("alice & bob")
+        assertEquals(TalkTransportMethod.GET, request.method)
+        assertTrue(request.formFields.isEmpty())
+        assertEquals(
+            "https://cloud.example.test/ocs/v2.php/core/autocomplete/get?format=json" +
+                "&search=alice%20%26%20bob&itemType=call&itemId=new&shareTypes%5B%5D=0",
+            request.url("https://cloud.example.test/"),
+        )
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.autocompleteUsersRequest("bad\nquery") }
+
+        val parsed = parseTalkAutocompleteUsers(
+            response(
+                200,
+                """{"ocs":{"data":[
+                    {"id":"alice","label":"Alice Smith","source":"users","subline":"Engineering"},
+                    {"id":"alice","label":"Duplicate Alice","source":"users"},
+                    {"id":"admins","label":"Admins","source":"groups"},
+                    {"id":"bob","label":""}
+                ]}}""",
+            ),
+        )
+        assertEquals(
+            listOf(
+                TalkAutocompleteUser(id = "alice", label = "Alice Smith", subline = "Engineering"),
+                TalkAutocompleteUser(id = "bob", label = "bob", subline = null),
+            ),
+            parsed,
+        )
+        assertNull(parseTalkAutocompleteUsers(response(403, "")))
+        assertNull(parseTalkAutocompleteUsers(response(200, """{"ocs":{"data":{}}}""")))
+    }
+
+    @Test
+    fun `create conversation request builds 1 to 1 and group payloads and parses created room`() {
+        val dm = TalkChatRequests.createConversationRequest(roomType = TALK_ROOM_TYPE_ONE_TO_ONE, invite = "alice")
+        assertEquals(TalkTransportMethod.POST, dm.method)
+        assertEquals(
+            "https://cloud.example.test/ocs/v2.php/apps/spreed/api/v4/room?format=json",
+            dm.url("https://cloud.example.test"),
+        )
+        assertEquals("roomType=1&invite=alice", dm.encodedFormBody()?.decodeToString())
+
+        val group = TalkChatRequests.createConversationRequest(
+            roomType = TALK_ROOM_TYPE_GROUP,
+            roomName = "Project Team",
+        )
+        assertEquals(TalkTransportMethod.POST, group.method)
+        assertEquals("roomType=2&roomName=Project%20Team", group.encodedFormBody()?.decodeToString())
+
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.createConversationRequest(roomType = 3, roomName = "Public") }
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.createConversationRequest(roomType = 1, invite = " ") }
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.createConversationRequest(roomType = 2, roomName = " ") }
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.createConversationRequest(roomType = 1, invite = "bad\nuser") }
+
+        val createdGroup = parseTalkCreatedConversation(
+            response(
+                201,
+                """{"ocs":{"data":{"token":"grp123","type":2,"name":"project","displayName":"Project Team","unreadMessages":0,"lastMessage":null}}}""",
+            ),
+        )
+        assertEquals(
+            TalkCreatedConversation(
+                room = TalkRoom(token = "grp123", displayName = "Project Team", lastMessage = null, unreadMessages = 0),
+                type = TalkConversationType.Group,
+            ),
+            createdGroup,
+        )
+
+        val createdDm = parseTalkCreatedConversation(
+            response(
+                200,
+                """{"ocs":{"data":{"token":"dm456","type":1,"name":"alice","unreadMessages":2}}}""",
+            ),
+        )
+        assertEquals(TalkConversationType.OneToOne, createdDm?.type)
+        assertEquals("alice", createdDm?.room?.displayName)
+        assertEquals(2, createdDm?.room?.unreadMessages)
+        assertNull(parseTalkCreatedConversation(response(400, """{"ocs":{"meta":{"message":"Unknown user"}}}""")))
+        assertEquals(
+            "Unknown user",
+            parseTalkOcsErrorMessage(response(400, """{"ocs":{"meta":{"message":"Unknown user"}}}""")),
+        )
+    }
+
+    @Test
+    fun `add participant request targets v4 room participants and validates inputs`() {
+        val request = TalkChatRequests.addParticipantRequest("room/1", "alice")
+        assertEquals(TalkTransportMethod.POST, request.method)
+        assertEquals(
+            "https://cloud.example.test/ocs/v2.php/apps/spreed/api/v4/room/room%2F1/participants?format=json",
+            request.url("https://cloud.example.test"),
+        )
+        assertEquals("newParticipant=alice&source=users", request.encodedFormBody()?.decodeToString())
+
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.addParticipantRequest("", "alice") }
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.addParticipantRequest("room", " ") }
+        assertFailsWith<IllegalArgumentException> { TalkChatRequests.addParticipantRequest("room", "bad\u0000id") }
+    }
 }

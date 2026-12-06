@@ -567,6 +567,75 @@ class TalkChatControllerTest {
         assertEquals(listOf(1L, 2L), controller.state.messages?.map(TalkMessage::id))
         assertEquals(listOf(1L, 2L), stored?.map(TalkMessage::id))
     }
+
+    @Test
+    fun `new conversation controller searches users, creates DM, creates group with members, and surfaces server errors`() {
+        val requests = mutableListOf<TalkTransportRequest>()
+        var createdRoom: TalkRoom? = null
+        var nextCreateStatus = 201
+        var nextCreateBody = """{"ocs":{"data":{"token":"dm-alice","type":1,"displayName":"Alice"}}}"""
+
+        val controller = TalkNewConversationController(
+            scope = scope,
+            execute = { request ->
+                requests += request
+                when {
+                    request.relativePath == "/ocs/v2.php/core/autocomplete/get" -> TalkTransportResponse(
+                        200,
+                        """{"ocs":{"data":[{"id":"alice","label":"Alice Smith","source":"users"},{"id":"bob","label":"Bob Jones","source":"users"}]}}"""
+                            .encodeToByteArray(),
+                        null,
+                    )
+                    request.relativePath == "/ocs/v2.php/apps/spreed/api/v4/room" -> TalkTransportResponse(
+                        nextCreateStatus,
+                        nextCreateBody.encodeToByteArray(),
+                        null,
+                    )
+                    request.relativePath.endsWith("/participants") -> TalkTransportResponse(200, """{"ocs":{"data":[]}}""".encodeToByteArray(), null)
+                    else -> error("Unexpected request: ${request.relativePath}")
+                }
+            },
+            parseDispatcher = Dispatchers.Unconfined,
+            searchDebounceMillis = 0L,
+            onCreated = { createdRoom = it },
+        )
+
+        controller.start()
+        assertEquals(listOf("alice", "bob"), controller.state.searchResults.map(TalkAutocompleteUser::id))
+
+        nextCreateStatus = 403
+        nextCreateBody = """{"ocs":{"meta":{"message":"Direct messages are disabled."}}}"""
+        controller.startDirectMessage("alice")
+        assertNull(createdRoom)
+        assertEquals("Direct messages are disabled.", controller.state.createError)
+        assertFalse(controller.state.creating)
+
+        nextCreateStatus = 201
+        nextCreateBody = """{"ocs":{"data":{"token":"dm-alice","type":1,"displayName":"Alice Smith"}}}"""
+        controller.startDirectMessage("alice")
+        assertEquals("dm-alice", createdRoom?.token)
+        assertNull(controller.state.createError)
+
+        createdRoom = null
+        requests.clear()
+        controller.setMode(TalkNewConversationMode.Group)
+        controller.setRoomName("Weekend Plans")
+        controller.addMember(TalkAutocompleteUser(id = "alice", label = "Alice Smith"))
+        controller.addMember(TalkAutocompleteUser(id = "bob", label = "Bob Jones"))
+        nextCreateBody = """{"ocs":{"data":{"token":"grp-99","type":2,"displayName":"Weekend Plans"}}}"""
+        controller.createGroup()
+
+        assertEquals("grp-99", createdRoom?.token)
+        assertEquals("Weekend Plans", createdRoom?.displayName)
+        val participantRequests = requests.filter { it.relativePath.endsWith("/participants") }
+        assertEquals(
+            listOf(
+                "/ocs/v2.php/apps/spreed/api/v4/room/grp-99/participants" to "newParticipant=alice&source=users",
+                "/ocs/v2.php/apps/spreed/api/v4/room/grp-99/participants" to "newParticipant=bob&source=users",
+            ),
+            participantRequests.map { it.relativePath to it.encodedFormBody()?.decodeToString() },
+        )
+    }
 }
 
 internal fun syntheticMessage(
